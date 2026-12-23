@@ -3,6 +3,10 @@
 ## Project Name
 **SentinelMesh**
 
+## Live Deployed URL & Public GitHub Repo
+- **Live Demo (Zero-Auth, Instant Run)**: `https://ashurahen123.github.io/sentinel-mesh/`
+- **Public GitHub Repo (MIT License)**: `https://github.com/ashurahen123/sentinel-mesh`
+
 ## Tagline (<= 120 chars)
 Autonomous 5-agent DAG orchestrator for live production audits, circuit-breaker patch synthesis & anti-hallucination SARIF gates.
 
