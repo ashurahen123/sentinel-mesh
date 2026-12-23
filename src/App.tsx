@@ -25,6 +25,8 @@ import type {
 } from '../shared/types.js';
 import { DagGraph } from './components/DagGraph.tsx';
 import { EvidencePanel } from './components/EvidencePanel.tsx';
+import { runBrowserAuditPipeline } from './engine/browserRuntime.ts';
+import { ENTERPRISE_SCENARIOS } from '../server/scenarios.js';
 
 function makeIdleNodes(): Record<AgentId, AgentNodeTelemetry> {
   return {
@@ -68,7 +70,8 @@ app.get('/orders', async (req, res) => {
 
 export default function App() {
   const [mode, setMode] = useState<AuditMode>('scenario');
-  const [scenarios, setScenarios] = useState<EnterpriseScenario[]>([]);
+  const [scenarios, setScenarios] = useState<EnterpriseScenario[]>(ENTERPRISE_SCENARIOS);
+  const [backendAvailable, setBackendAvailable] = useState<boolean>(false);
   const [scenarioId, setScenarioId] = useState('checkout-api-regression');
   const [targetUrl, setTargetUrl] = useState('https://example.com');
   const [filename, setFilename] = useState('server/api-gateway.ts');
@@ -102,13 +105,23 @@ export default function App() {
   };
 
   useEffect(() => {
-    fetch('/api/scenarios')
-      .then((r) => r.json())
-      .then((d: { scenarios?: EnterpriseScenario[] }) => {
-        if (d.scenarios?.length) setScenarios(d.scenarios);
+    fetch('/api/health')
+      .then((r) => {
+        const ct = r.headers.get('content-type') || '';
+        if (r.ok && ct.includes('application/json')) {
+          setBackendAvailable(true);
+          return fetch('/api/scenarios')
+            .then((sr) => sr.json())
+            .then((d: { scenarios?: EnterpriseScenario[] }) => {
+              if (d.scenarios?.length) setScenarios(d.scenarios);
+            })
+            .then(() => refreshHistory());
+        }
+        return undefined;
       })
-      .catch(() => {});
-    refreshHistory();
+      .catch(() => {
+        setBackendAvailable(false);
+      });
   }, []);
 
   const applyTraceToNodes = (evt: TraceEvent) => {
@@ -157,71 +170,84 @@ export default function App() {
       llm: llmConfig,
     };
 
-    try {
-      const res = await fetch('/api/audit/stream', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
+    const recordRun = (finalRun: AuditRunResult) => {
+      setResult(finalRun);
+      setNodes(finalRun.nodes);
+      setLiveTrace(finalRun.traceLog);
+      setLocalRunStore((prev) => ({ ...prev, [finalRun.runId]: finalRun }));
+      setHistory((prev) => {
+        const summary: RunSummary = {
+          runId: finalRun.runId,
+          createdAt: finalRun.createdAt,
+          mode: finalRun.mode,
+          targetLabel: finalRun.targetLabel,
+          faultInjection: finalRun.faultInjection,
+          totalDurationMs: finalRun.totalDurationMs,
+          gateStatus: finalRun.verification.gateStatus,
+          beforeScore: finalRun.verification.beforeScore,
+          afterScore: finalRun.verification.afterScore,
+          findingCount: finalRun.findings.length,
+          patchCount: finalRun.patches.length,
+        };
+        return [summary, ...prev.filter((r) => r.runId !== finalRun.runId)].slice(0, 12);
       });
+    };
 
-      if (!res.ok || !res.body) {
-        throw new Error(`Orchestrator stream error (HTTP ${res.status})`);
-      }
+    try {
+      let ranViaServer = false;
+      if (backendAvailable) {
+        const res = await fetch('/api/audit/stream', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+        const ct = res.headers.get('content-type') || '';
+        if (res.ok && res.body && ct.includes('text/event-stream')) {
+          ranViaServer = true;
+          const reader = res.body.getReader();
+          const decoder = new TextDecoder();
+          let buffer = '';
 
-      const reader = res.body.getReader();
-      const decoder = new TextDecoder();
-      let buffer = '';
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            buffer += decoder.decode(value, { stream: true });
 
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true });
+            const frames = buffer.split('\n\n');
+            buffer = frames.pop() || '';
 
-        const frames = buffer.split('\n\n');
-        buffer = frames.pop() || '';
-
-        for (const frame of frames) {
-          const lines = frame.split('\n');
-          let eventName = 'message';
-          let dataStr = '';
-          for (const line of lines) {
-            if (line.startsWith('event:')) eventName = line.slice(6).trim();
-            if (line.startsWith('data:')) dataStr += line.slice(5).trim();
+            for (const frame of frames) {
+              const lines = frame.split('\n');
+              let eventName = 'message';
+              let dataStr = '';
+              for (const line of lines) {
+                if (line.startsWith('event:')) eventName = line.slice(6).trim();
+                if (line.startsWith('data:')) dataStr += line.slice(5).trim();
+              }
+              if (!dataStr) continue;
+              const parsed = JSON.parse(dataStr);
+              if (eventName === 'trace') {
+                const evt = parsed as TraceEvent;
+                setLiveTrace((prev) => [...prev, evt]);
+                applyTraceToNodes(evt);
+              } else if (eventName === 'result') {
+                recordRun(parsed as AuditRunResult);
+              } else if (eventName === 'error') {
+                setErrorMsg(parsed.message || 'Audit execution failed');
+              }
+            }
           }
-          if (!dataStr) continue;
-          const parsed = JSON.parse(dataStr);
-          if (eventName === 'trace') {
-            const evt = parsed as TraceEvent;
-            setLiveTrace((prev) => [...prev, evt]);
-            applyTraceToNodes(evt);
-          } else if (eventName === 'result') {
-            const finalRun = parsed as AuditRunResult;
-            setResult(finalRun);
-            setNodes(finalRun.nodes);
-            setLiveTrace(finalRun.traceLog);
-            setLocalRunStore((prev) => ({ ...prev, [finalRun.runId]: finalRun }));
-            setHistory((prev) => {
-              const summary: RunSummary = {
-                runId: finalRun.runId,
-                createdAt: finalRun.createdAt,
-                mode: finalRun.mode,
-                targetLabel: finalRun.targetLabel,
-                faultInjection: finalRun.faultInjection,
-                totalDurationMs: finalRun.totalDurationMs,
-                gateStatus: finalRun.verification.gateStatus,
-                beforeScore: finalRun.verification.beforeScore,
-                afterScore: finalRun.verification.afterScore,
-                findingCount: finalRun.findings.length,
-                patchCount: finalRun.patches.length,
-              };
-              return [summary, ...prev.filter((r) => r.runId !== finalRun.runId)].slice(0, 12);
-            });
-          } else if (eventName === 'error') {
-            setErrorMsg(parsed.message || 'Audit execution failed');
-          }
+          await refreshHistory();
         }
       }
-      await refreshHistory();
+
+      if (!ranViaServer) {
+        const finalRun = await runBrowserAuditPipeline(payload, (evt) => {
+          setLiveTrace((prev) => [...prev, evt]);
+          applyTraceToNodes(evt);
+        });
+        recordRun(finalRun);
+      }
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : String(err));
     } finally {

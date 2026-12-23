@@ -343,9 +343,10 @@ export async function runArchitectAgent(
     await sleep(15_000, signal);
   }
 
+  const env = typeof process !== 'undefined' && process.env ? process.env : ({} as Record<string, string | undefined>);
   const provider = req.llm?.provider || 'auto';
-  const openaiKey = (provider === 'openai' || provider === 'auto' ? req.llm?.apiKey : undefined) || process.env.OPENAI_API_KEY;
-  const geminiKey = (provider === 'gemini' || provider === 'auto' ? req.llm?.apiKey : undefined) || process.env.GEMINI_API_KEY;
+  const openaiKey = (provider === 'openai' || provider === 'auto' ? req.llm?.apiKey : undefined) || env.OPENAI_API_KEY;
+  const geminiKey = (provider === 'gemini' || provider === 'auto' ? req.llm?.apiKey : undefined) || env.GEMINI_API_KEY;
 
   if (provider === 'openai' && openaiKey) {
     return callOpenAiCompatible(
@@ -363,9 +364,9 @@ export async function runArchitectAgent(
   }
 
   if (provider === 'auto') {
-    if (process.env.OPENAI_API_KEY) {
+    if (env.OPENAI_API_KEY) {
       return callOpenAiCompatible(
-        process.env.OPENAI_API_KEY,
+        env.OPENAI_API_KEY,
         req.llm?.baseUrl || 'https://api.openai.com/v1',
         req.llm?.model || 'gpt-4o-mini',
         recon,
@@ -373,9 +374,9 @@ export async function runArchitectAgent(
         signal
       );
     }
-    if (process.env.GEMINI_API_KEY) {
+    if (env.GEMINI_API_KEY) {
       return callGemini(
-        process.env.GEMINI_API_KEY,
+        env.GEMINI_API_KEY,
         req.llm?.model || 'gemini-2.5-flash',
         recon,
         findings,
