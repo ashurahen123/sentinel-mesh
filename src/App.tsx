@@ -87,6 +87,7 @@ export default function App() {
   const [liveTrace, setLiveTrace] = useState<TraceEvent[]>([]);
   const [result, setResult] = useState<AuditRunResult | null>(null);
   const [history, setHistory] = useState<RunSummary[]>([]);
+  const [localRunStore, setLocalRunStore] = useState<Record<string, AuditRunResult>>({});
 
   const refreshHistory = async () => {
     try {
@@ -198,6 +199,23 @@ export default function App() {
             setResult(finalRun);
             setNodes(finalRun.nodes);
             setLiveTrace(finalRun.traceLog);
+            setLocalRunStore((prev) => ({ ...prev, [finalRun.runId]: finalRun }));
+            setHistory((prev) => {
+              const summary: RunSummary = {
+                runId: finalRun.runId,
+                createdAt: finalRun.createdAt,
+                mode: finalRun.mode,
+                targetLabel: finalRun.targetLabel,
+                faultInjection: finalRun.faultInjection,
+                totalDurationMs: finalRun.totalDurationMs,
+                gateStatus: finalRun.verification.gateStatus,
+                beforeScore: finalRun.verification.beforeScore,
+                afterScore: finalRun.verification.afterScore,
+                findingCount: finalRun.findings.length,
+                patchCount: finalRun.patches.length,
+              };
+              return [summary, ...prev.filter((r) => r.runId !== finalRun.runId)].slice(0, 12);
+            });
           } else if (eventName === 'error') {
             setErrorMsg(parsed.message || 'Audit execution failed');
           }
@@ -212,6 +230,14 @@ export default function App() {
   };
 
   const loadHistoricalRun = async (runId: string) => {
+    if (localRunStore[runId]) {
+      const cached = localRunStore[runId];
+      setResult(cached);
+      setNodes(cached.nodes);
+      setLiveTrace(cached.traceLog);
+      setErrorMsg(null);
+      return;
+    }
     const res = await fetch(`/api/runs/${encodeURIComponent(runId)}`);
     if (!res.ok) return;
     const loaded = (await res.json()) as AuditRunResult;
