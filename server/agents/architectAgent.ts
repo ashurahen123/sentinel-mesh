@@ -164,6 +164,36 @@ export function buildDeterministicPatches(
     });
   }
 
+  const supplyChainFindings = findings.filter((f) => f.category === 'SUPPLY_CHAIN');
+  if (supplyChainFindings.length > 0) {
+    const repoName = recon.githubRepo?.fullName || 'repository';
+    add({
+      findingIds: supplyChainFindings.map((f) => f.id),
+      title: `Harden Supply-Chain Governance for ${repoName} (SECURITY.md + Dependabot)`,
+      targetFile: '.github/dependabot.yml + SECURITY.md',
+      priority: supplyChainFindings.some((f) => f.severity === 'HIGH') ? 'P0' : 'P1',
+      effortMinutes: 10,
+      rationale: 'Adds automated weekly dependency CVE PRs via Dependabot and establishes a clear vulnerability disclosure policy.',
+      unifiedDiff: `--- /dev/null
++++ b/.github/dependabot.yml
+@@ -0,0 +1,11 @@
++version: 2
++updates:
++  - package-ecosystem: "npm"
++    directory: "/"
++    schedule:
++      interval: "weekly"
++    open-pull-requests-limit: 10
++--- /dev/null
++++ b/SECURITY.md
+@@ -0,0 +1,6 @@
++# Security Policy
++## Reporting a Vulnerability
++Please report suspected vulnerabilities privately via GitHub Security Advisories rather than opening public issues.
++We acknowledge reports within 48 hours and release verified patches with CVE advisories.`,
+    });
+  }
+
   const perfOrDom = findings.filter((f) => f.category === 'PERFORMANCE' || f.category === 'SEO_A11Y');
   if (perfOrDom.length > 0) {
     add({

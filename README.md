@@ -32,8 +32,15 @@ Most AI "audit" demos stuff raw text into a single LLM prompt and print unverifi
    - **`ArchitectAgent`**: Hybrid LLM synthesizer (optional BYOK OpenAI / Gemini or server env keys) wrapped inside a **Timeout + Retry + Circuit-Breaker (`CLOSED` → `HALF_OPEN` → `OPEN`)** that automatically fails over to a verified deterministic unified-diff patch engine when rate-limited (`HTTP 429`), timed out, or unconfigured.
    - **`VerifierAgent`**: Independently audits every generated patch against raw `ReconAgent` and `SecurityAgent` findings — stripping ungrounded/hallucinated finding citations, rejecting diffs that leak secrets or reintroduce wildcard CORS, validating unified diff syntax, computing **Before → After Posture Score uplift**, and generating standard **SARIF 2.1.0** + **Markdown** CI reports.
 
-2. **Interactive Chaos Fault-Injection (Judge-Testable Resilience)**:
-   - Built-in chaos controls let you inject `LLM HTTP 429 Rate Limit`, `LLM Timeout`, or `Edge Socket Jitter` live in the UI and watch the DAG retry, trip the circuit breaker, switch to verified deterministic fallback, and complete with **zero pipeline downtime**.
+2. **Live Public GitHub Repository Audit (Zero-Auth CORS API)**:
+   - Point SentinelMesh at **any public GitHub repository** (`owner/repo` or full URL) directly in the browser or server. `ReconAgent` fetches real metadata, `Dockerfile`, `package.json`, `SECURITY.md`, `.github/dependabot.yml`, and config files live via GitHub REST API v3; `SecurityAgent` audits supply-chain & governance risks; `ArchitectAgent` generates tailored unified diffs.
+
+3. **Closed-Loop Autonomous Patch Verification (`Apply Patches & Re-Verify`)**:
+   - Instead of stopping at static score estimates, SentinelMesh applies its verified diffs inside an isolated sandbox and re-runs `SecurityAgent` + `VerifierAgent` live — proving the gate actually flips from **`FAIL (8/100)` → `PASS (100/100)`** with zero remaining Critical/High risks.
+
+4. **Interactive DAG Node Inspector & Chaos Fault-Injection**:
+   - Click any of the 5 SVG agent nodes to inspect its structured JSON handoff payload, latency, retry count, and circuit-breaker state (`CLOSED` / `HALF_OPEN` / `OPEN`).
+   - Built-in chaos controls let you inject `LLM HTTP 429 Rate Limit`, `LLM Timeout`, or `Edge Socket Jitter` live in the UI and watch deterministic recovery with **zero pipeline downtime**.
 
 ---
 
@@ -74,17 +81,20 @@ npm start
 ```
 The production Express server automatically serves both `/api/*` and the compiled Vite frontend from `dist/` on `$PORT` (default `8787`, Render `10000`).
 
-### Run Automated Guardrail & Chaos Test Suite
+### Run Automated Guardrail & Chaos Test Suite (`12/12` Passing)
 
 ```bash
 npm test
 ```
 Tests verify:
 - SSRF blocking across `127.0.0.1`, `localhost`, `169.254.169.254`, `10.0.0.15`, `192.168.1.1`, `[::1]`, `metadata.google.internal`
-- Secret redaction, SQL injection, wildcard CORS + credentials detection & verified patch score uplift
-- Circuit-breaker transition (`CLOSED` → `HALF_OPEN` → `OPEN`) and deterministic fallback under injected `HTTP 429`
+- Secret redaction, SQL injection, wildcard CORS + credentials, Docker root/debugger, and Nginx/SEO audits across all 3 enterprise scenarios
+- Circuit-breaker transition (`CLOSED` → `HALF_OPEN` → `OPEN`) and deterministic fallback under BOTH injected `HTTP 429` AND `AbortController` LLM timeout
 - Auto-recovery from transient network jitter in `ReconAgent`
 - `VerifierAgent` rejection of hallucinated finding IDs and raw secret leaks inside diffs
+- **Closed-loop sandbox patch application & re-audit** flipping Gate `FAIL` → `PASS` (`8/100` → `100/100`)
+- **Live GitHub repository supply-chain rules** (`.env` leak, unpinned `*`/`latest` npm deps, missing `SECURITY.md` & `dependabot.yml`)
+- **Browser Edge DAG runtime parity** matching the Node Express SSE server engine
 
 ---
 

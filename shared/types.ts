@@ -1,4 +1,4 @@
-export type AuditMode = 'url' | 'code' | 'scenario';
+export type AuditMode = 'github' | 'scenario' | 'url' | 'code';
 
 export type FaultInjectionMode = 'none' | 'llm_429' | 'llm_timeout' | 'recon_jitter';
 
@@ -25,6 +25,7 @@ export interface LlmConfigInput {
 
 export interface AuditRequest {
   mode: AuditMode;
+  githubRepo?: string;
   targetUrl?: string;
   codeSnippet?: string;
   filename?: string;
@@ -53,12 +54,13 @@ export interface AgentNodeTelemetry {
   circuitState?: CircuitBreakerState;
   summary?: string;
   error?: string;
+  handoffPayload?: Record<string, unknown>;
 }
 
 export interface Finding {
   id: string;
   sourceAgent: AgentId;
-  category: 'SECURITY' | 'PERFORMANCE' | 'RELIABILITY' | 'SEO_A11Y' | 'SECRETS';
+  category: 'SECURITY' | 'PERFORMANCE' | 'RELIABILITY' | 'SEO_A11Y' | 'SECRETS' | 'SUPPLY_CHAIN';
   severity: Severity;
   cvssEstimate: number;
   title: string;
@@ -82,6 +84,24 @@ export interface RemediationPatch {
   verificationNotes?: string;
 }
 
+export interface GitHubRepoTelemetry {
+  fullName: string;
+  htmlUrl: string;
+  description: string;
+  defaultBranch: string;
+  stars: number;
+  openIssues: number;
+  licenseSpdx: string | null;
+  topLevelFiles: string[];
+  inspectedFiles: Array<{ path: string; bytes: number }>;
+  hasSecurityMd: boolean;
+  hasDependabot: boolean;
+  hasCommittedEnv: boolean;
+  dockerfileContent?: string;
+  packageJsonContent?: string;
+  extraConfigSnippets: Array<{ path: string; content: string }>;
+}
+
 export interface ReconTelemetry {
   target: string;
   liveNetworkProbe: boolean;
@@ -103,6 +123,7 @@ export interface ReconTelemetry {
     formWithoutHttpsAction: number;
   };
   tlsSummary: string;
+  githubRepo?: GitHubRepoTelemetry;
 }
 
 export interface PlannerOutput {
@@ -130,6 +151,21 @@ export interface VerificationVerdict {
   executiveSummary: string;
   sarifReport: Record<string, unknown>;
   markdownReport: string;
+}
+
+export interface SandboxReauditResult {
+  executedAt: string;
+  beforeGate: VerificationVerdict['gateStatus'];
+  afterGate: VerificationVerdict['gateStatus'];
+  beforeScore: number;
+  afterScore: number;
+  beforeFindingsCount: number;
+  afterFindingsCount: number;
+  criticalResolved: number;
+  highResolved: number;
+  remainingFindings: Finding[];
+  remediatedArtifactPreview: string;
+  proofSummary: string;
 }
 
 export interface AuditRunResult {

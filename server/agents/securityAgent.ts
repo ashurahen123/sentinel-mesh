@@ -23,9 +23,113 @@ export async function runSecurityAgent(
   };
 
   const scenario = req.mode === 'scenario' ? getScenarioById(req.scenarioId) || getScenarioById('checkout-api-regression') : undefined;
-  const sourceCode = req.mode === 'code' ? (req.codeSnippet || '') : (scenario?.codeSnippet || '');
-  const codeLocation = req.mode === 'code' ? (req.filename?.trim() || 'snippet') : (scenario?.filename || recon.target);
+  const gh = recon.githubRepo;
+  const ghCombinedCode = gh
+    ? [gh.dockerfileContent || '', gh.packageJsonContent || '', ...gh.extraConfigSnippets.map((s) => s.content)]
+        .filter(Boolean)
+        .join('\n')
+    : '';
+  const sourceCode =
+    req.mode === 'code'
+      ? req.codeSnippet || ''
+      : req.mode === 'github'
+      ? ghCombinedCode
+      : scenario?.codeSnippet || '';
+  const codeLocation =
+    req.mode === 'code'
+      ? req.filename?.trim() || 'snippet'
+      : req.mode === 'github'
+      ? gh?.fullName || recon.target
+      : scenario?.filename || recon.target;
   const headers = recon.headers || {};
+
+  // 0. Live GitHub Supply-Chain & Governance Hygiene Checks
+  if (gh) {
+    if (gh.hasCommittedEnv) {
+      push({
+        category: 'SECRETS',
+        severity: 'CRITICAL',
+        cvssEstimate: 9.5,
+        title: 'Committed Environment File (.env) Detected in Public Repository Root',
+        evidence: `Found plaintext environment file in ${gh.fullName} top-level tree.`,
+        location: `${gh.fullName}/.env`,
+        impact: 'Publicly exposes production API keys, database URLs, and signing secrets to automated crawlers.',
+        cwe: 'CWE-312',
+      });
+    }
+    if (!gh.hasSecurityMd) {
+      push({
+        category: 'SUPPLY_CHAIN',
+        severity: 'MEDIUM',
+        cvssEstimate: 5.2,
+        title: 'Missing Vulnerability Disclosure Policy (SECURITY.md)',
+        evidence: `No SECURITY.md found in repository root or .github/ for ${gh.fullName}.`,
+        location: `${gh.fullName}/SECURITY.md`,
+        impact: 'Security researchers lack a private disclosure channel, increasing risk of uncoordinated zero-day reports.',
+        cwe: 'CWE-1059',
+      });
+    }
+    if (!gh.hasDependabot) {
+      push({
+        category: 'SUPPLY_CHAIN',
+        severity: 'MEDIUM',
+        cvssEstimate: 5.5,
+        title: 'Missing Automated Dependency Update Configuration (dependabot.yml)',
+        evidence: `.github/dependabot.yml not detected in ${gh.fullName}.`,
+        location: `${gh.fullName}/.github/dependabot.yml`,
+        impact: 'Transitive npm/container CVEs remain unpatched without automated supply-chain PR alerts.',
+        cwe: 'CWE-1104',
+      });
+    }
+    if (!gh.licenseSpdx) {
+      push({
+        category: 'SUPPLY_CHAIN',
+        severity: 'LOW',
+        cvssEstimate: 3.1,
+        title: 'No Open-Source LICENSE File Detected',
+        evidence: `GitHub API returned null license metadata for ${gh.fullName}.`,
+        location: `${gh.fullName}/LICENSE`,
+        impact: 'Creates legal ambiguity for enterprise adoption and automated license compliance gates.',
+      });
+    }
+    if (gh.packageJsonContent) {
+      try {
+        const pkg = JSON.parse(gh.packageJsonContent) as {
+          dependencies?: Record<string, string>;
+          devDependencies?: Record<string, string>;
+          scripts?: Record<string, string>;
+          engines?: Record<string, string>;
+        };
+        const allDeps = { ...(pkg.dependencies || {}), ...(pkg.devDependencies || {}) };
+        const unpinned = Object.entries(allDeps).filter(([, v]) => v === '*' || v === 'latest' || v.startsWith('http://'));
+        if (unpinned.length > 0) {
+          push({
+            category: 'SUPPLY_CHAIN',
+            severity: 'HIGH',
+            cvssEstimate: 7.5,
+            title: `Unpinned / Wildcard npm Dependencies (${unpinned.length} package(s))`,
+            evidence: `Unpinned ranges detected: ${unpinned.slice(0, 4).map(([k, v]) => `${k}@${v}`).join(', ')}`,
+            location: `${gh.fullName}/package.json`,
+            impact: 'Allows supply-chain hijacks or breaking major versions to slip silently into CI builds.',
+            cwe: 'CWE-829',
+          });
+        }
+        if (!pkg.scripts?.test) {
+          push({
+            category: 'RELIABILITY',
+            severity: 'LOW',
+            cvssEstimate: 3.4,
+            title: 'No Automated Test Script Defined in package.json',
+            evidence: 'package.json omits a `scripts.test` entry for CI verification.',
+            location: `${gh.fullName}/package.json`,
+            impact: 'Prevents automated regression gates from running before deployment.',
+          });
+        }
+      } catch {
+        // ignore malformed package.json
+      }
+    }
+  }
 
   // 1. Secret Scanning (Code + HTML)
   const combinedSource = `${sourceCode}\n${rawHtml}`;
@@ -153,8 +257,8 @@ export async function runSecurityAgent(
     });
   }
 
-  // 6. Live / Simulated HTTP Security Headers Audit
-  const hasHttpSurface = recon.liveNetworkProbe || Object.keys(headers).length > 0;
+  // 6. Live / Simulated HTTP Security Headers Audit (skip for GitHub API metadata mode)
+  const hasHttpSurface = !gh && (recon.liveNetworkProbe || Object.keys(headers).length > 0);
   if (hasHttpSurface) {
     if (!headers['content-security-policy']) {
       push({

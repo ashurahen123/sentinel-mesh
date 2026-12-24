@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import type { AgentId, AgentNodeTelemetry } from '../../shared/types.js';
 
 interface DagGraphProps {
@@ -16,8 +16,8 @@ const POSITIONS: Record<AgentId, { x: number; y: number }> = {
 
 const SHORT_ROLES: Record<AgentId, string> = {
   planner: 'SSRF Scope & DAG Router',
-  recon: 'HTTP / TLS / DOM Probe',
-  security: 'Secrets & OWASP Scanner',
+  recon: 'GitHub / HTTP / DOM Probe',
+  security: 'Secrets & Supply-Chain',
   architect: 'Hybrid LLM + Fallback',
   verifier: 'Anti-Hallucination Gate',
 };
@@ -25,7 +25,7 @@ const SHORT_ROLES: Record<AgentId, string> = {
 const EDGES: Array<{ from: AgentId; to: AgentId; label: string; dy?: number }> = [
   { from: 'planner', to: 'recon', label: 'SSRF-Safe Scope', dy: -10 },
   { from: 'planner', to: 'security', label: 'Threat Policy', dy: 14 },
-  { from: 'recon', to: 'architect', label: 'HTTP / DOM', dy: -10 },
+  { from: 'recon', to: 'architect', label: 'Live Telemetry', dy: -10 },
   { from: 'security', to: 'architect', label: 'CVSS Evidence', dy: 14 },
   { from: 'architect', to: 'verifier', label: 'Unified Diffs', dy: -12 },
 ];
@@ -48,6 +48,9 @@ function statusColors(status: AgentNodeTelemetry['status']) {
 }
 
 export const DagGraph: React.FC<DagGraphProps> = ({ nodes, isRunning }) => {
+  const [selectedAgent, setSelectedAgent] = useState<AgentId | null>(null);
+  const inspected = selectedAgent ? nodes[selectedAgent] : null;
+
   return (
     <div className="rounded-2xl border border-slate-800/90 bg-slate-900/60 p-4 backdrop-blur">
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
@@ -56,7 +59,7 @@ export const DagGraph: React.FC<DagGraphProps> = ({ nodes, isRunning }) => {
             Live Multi-Agent Execution DAG
           </h2>
           <p className="text-xs text-slate-400">
-            Parallel tool fan-out, circuit-breaker retries, deterministic guardrail failover &amp; independent verification
+            Click any agent node to inspect its structured JSON handoff payload, latency, retries &amp; circuit-breaker state
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-3 text-[11px] font-medium text-slate-400">
@@ -144,15 +147,23 @@ export const DagGraph: React.FC<DagGraphProps> = ({ nodes, isRunning }) => {
             const pos = POSITIONS[id];
             const node = nodes[id];
             const colors = statusColors(node.status);
+            const isSelected = selectedAgent === id;
             return (
-              <g key={id} transform={`translate(${pos.x - 88}, ${pos.y - 44})`}>
+              <g
+                key={id}
+                transform={`translate(${pos.x - 88}, ${pos.y - 44})`}
+                onClick={() => setSelectedAgent(isSelected ? null : id)}
+                className="cursor-pointer"
+                role="button"
+                tabIndex={0}
+              >
                 <rect
                   width="176"
                   height="88"
                   rx="14"
                   fill={colors.fill}
-                  stroke={colors.stroke}
-                  strokeWidth={node.status === 'running' || node.status === 'retrying' ? 2.2 : 1.4}
+                  stroke={isSelected ? '#38bdf8' : colors.stroke}
+                  strokeWidth={isSelected ? 2.8 : node.status === 'running' || node.status === 'retrying' ? 2.2 : 1.4}
                 />
                 <circle cx="16" cy="20" r="4.5" fill={colors.dot} />
                 <text x="27" y="24" className="fill-slate-100 text-[12px] font-bold">
@@ -172,6 +183,36 @@ export const DagGraph: React.FC<DagGraphProps> = ({ nodes, isRunning }) => {
           })}
         </svg>
       </div>
+
+      {/* Interactive Node Telemetry & Structured Handoff Inspector */}
+      {inspected && (
+        <div className="mt-3 rounded-xl border border-cyan-500/35 bg-[#050914] p-3.5">
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <span className="font-mono text-xs font-bold text-cyan-300">{inspected.label}</span>
+              <span className="rounded bg-slate-800 px-2 py-0.5 font-mono text-[10px] text-slate-300">
+                status={inspected.status} · CB={inspected.circuitState || 'CLOSED'} · {inspected.latencyMs}ms
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setSelectedAgent(null)}
+              className="text-xs text-slate-400 hover:text-slate-200"
+            >
+              Close Inspector ✕
+            </button>
+          </div>
+          {inspected.summary && <p className="mb-2 text-xs text-slate-300">{inspected.summary}</p>}
+          {inspected.error && <p className="mb-2 font-mono text-xs text-orange-300">Caught Fault: {inspected.error}</p>}
+          <pre className="max-h-48 overflow-auto rounded-lg border border-slate-800 bg-slate-950 p-2.5 font-mono text-[11px] text-emerald-300/90">
+            {JSON.stringify(
+              inspected.handoffPayload || { status: inspected.status, note: 'Run an audit to inspect structured handoff JSON' },
+              null,
+              2
+            )}
+          </pre>
+        </div>
+      )}
     </div>
   );
 };

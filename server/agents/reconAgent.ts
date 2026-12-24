@@ -1,6 +1,7 @@
 import dns from 'node:dns/promises';
 import type { AuditRequest, ReconTelemetry } from '../../shared/types.js';
 import { getScenarioById } from '../scenarios.js';
+import { runLiveGitHubRecon } from './githubRecon.js';
 import { isPrivateOrBlockedHost, validatePublicTargetUrl } from './plannerAgent.js';
 
 export function parseDomMetrics(html: string): ReconTelemetry['domMetrics'] {
@@ -35,6 +36,10 @@ export async function runReconAgent(
 ): Promise<{ telemetry: ReconTelemetry; rawHtml: string }> {
   if (req.faultInjection === 'recon_jitter' && attempt === 1) {
     throw new Error('Injected transient edge socket timeout (simulated jitter)');
+  }
+
+  if (req.mode === 'github') {
+    return runLiveGitHubRecon(req.githubRepo || '', signal);
   }
 
   if (req.mode === 'scenario') {

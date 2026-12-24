@@ -3,6 +3,7 @@ import {
   Activity,
   Cpu,
   Flame,
+  GitBranch,
   Globe,
   History,
   Play,
@@ -21,18 +22,20 @@ import type {
   EnterpriseScenario,
   FaultInjectionMode,
   LlmConfigInput,
+  SandboxReauditResult,
   TraceEvent,
 } from '../shared/types.js';
+import { runSandboxPatchReaudit } from '../server/agents/sandboxReaudit.js';
+import { ENTERPRISE_SCENARIOS } from '../server/scenarios.js';
 import { DagGraph } from './components/DagGraph.tsx';
 import { EvidencePanel } from './components/EvidencePanel.tsx';
 import { runBrowserAuditPipeline } from './engine/browserRuntime.ts';
-import { ENTERPRISE_SCENARIOS } from '../server/scenarios.js';
 
 function makeIdleNodes(): Record<AgentId, AgentNodeTelemetry> {
   return {
     planner: { id: 'planner', label: 'PlannerAgent', role: 'DAG Router & SSRF Scope Guard', status: 'idle', attempts: 0, maxRetries: 0, latencyMs: 0, circuitState: 'CLOSED' },
-    recon: { id: 'recon', label: 'ReconAgent', role: 'Live HTTP/TLS/DOM Telemetry Probe', status: 'idle', attempts: 0, maxRetries: 1, latencyMs: 0, circuitState: 'CLOSED' },
-    security: { id: 'security', label: 'SecurityAgent', role: 'Secrets, OWASP & AST Threat Hunter', status: 'idle', attempts: 0, maxRetries: 1, latencyMs: 0, circuitState: 'CLOSED' },
+    recon: { id: 'recon', label: 'ReconAgent', role: 'GitHub / HTTP / DOM Probe', status: 'idle', attempts: 0, maxRetries: 1, latencyMs: 0, circuitState: 'CLOSED' },
+    security: { id: 'security', label: 'SecurityAgent', role: 'Secrets, OWASP & Supply-Chain', status: 'idle', attempts: 0, maxRetries: 1, latencyMs: 0, circuitState: 'CLOSED' },
     architect: { id: 'architect', label: 'ArchitectAgent', role: 'Hybrid LLM + Policy Patch Synthesizer', status: 'idle', attempts: 0, maxRetries: 2, latencyMs: 0, circuitState: 'CLOSED' },
     verifier: { id: 'verifier', label: 'VerifierAgent', role: 'Anti-Hallucination & SARIF Gate', status: 'idle', attempts: 0, maxRetries: 0, latencyMs: 0, circuitState: 'CLOSED' },
   };
@@ -69,7 +72,8 @@ app.get('/orders', async (req, res) => {
 });`;
 
 export default function App() {
-  const [mode, setMode] = useState<AuditMode>('scenario');
+  const [mode, setMode] = useState<AuditMode>('github');
+  const [githubRepo, setGithubRepo] = useState('ashurahen123/sentinel-mesh');
   const [scenarios, setScenarios] = useState<EnterpriseScenario[]>(ENTERPRISE_SCENARIOS);
   const [backendAvailable, setBackendAvailable] = useState<boolean>(false);
   const [scenarioId, setScenarioId] = useState('checkout-api-regression');
@@ -85,14 +89,17 @@ export default function App() {
   });
 
   const [isRunning, setIsRunning] = useState(false);
+  const [isReauditing, setIsReauditing] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [nodes, setNodes] = useState<Record<AgentId, AgentNodeTelemetry>>(makeIdleNodes);
   const [liveTrace, setLiveTrace] = useState<TraceEvent[]>([]);
   const [result, setResult] = useState<AuditRunResult | null>(null);
+  const [reauditResult, setReauditResult] = useState<SandboxReauditResult | null>(null);
   const [history, setHistory] = useState<RunSummary[]>([]);
   const [localRunStore, setLocalRunStore] = useState<Record<string, AuditRunResult>>({});
 
   const refreshHistory = async () => {
+    if (!backendAvailable) return;
     try {
       const res = await fetch('/api/runs');
       if (res.ok) {
@@ -100,11 +107,17 @@ export default function App() {
         setHistory(data.runs || []);
       }
     } catch {
-      // ignore transient startup poll
+      // ignore transient poll errors
     }
   };
 
   useEffect(() => {
+    // Avoid noisy 404 console errors when hosted statically on GitHub Pages
+    const host = window.location.hostname;
+    if (host.endsWith('github.io')) {
+      setBackendAvailable(false);
+      return;
+    }
     fetch('/api/health')
       .then((r) => {
         const ct = r.headers.get('content-type') || '';
@@ -115,7 +128,11 @@ export default function App() {
             .then((d: { scenarios?: EnterpriseScenario[] }) => {
               if (d.scenarios?.length) setScenarios(d.scenarios);
             })
-            .then(() => refreshHistory());
+            .then(() => fetch('/api/runs'))
+            .then((rr) => (rr.ok ? rr.json() : { runs: [] }))
+            .then((rd: { runs?: RunSummary[] }) => {
+              if (rd.runs?.length) setHistory(rd.runs);
+            });
         }
         return undefined;
       })
@@ -157,11 +174,13 @@ export default function App() {
     setIsRunning(true);
     setErrorMsg(null);
     setResult(null);
+    setReauditResult(null);
     setLiveTrace([]);
     setNodes(makeIdleNodes());
 
     const payload: AuditRequest = {
       mode: override?.mode ?? mode,
+      githubRepo: override?.githubRepo ?? githubRepo,
       targetUrl: override?.targetUrl ?? targetUrl,
       codeSnippet: override?.codeSnippet ?? codeSnippet,
       filename: override?.filename ?? filename,
@@ -255,7 +274,32 @@ export default function App() {
     }
   };
 
+  const handleSandboxReaudit = async () => {
+    if (!result) return;
+    setIsReauditing(true);
+    try {
+      if (backendAvailable) {
+        const res = await fetch('/api/audit/reaudit', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(result),
+        });
+        if (res.ok) {
+          setReauditResult((await res.json()) as SandboxReauditResult);
+          return;
+        }
+      }
+      const localRes = await runSandboxPatchReaudit(result);
+      setReauditResult(localRes);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setIsReauditing(false);
+    }
+  };
+
   const loadHistoricalRun = async (runId: string) => {
+    setReauditResult(null);
     if (localRunStore[runId]) {
       const cached = localRunStore[runId];
       setResult(cached);
@@ -282,14 +326,17 @@ export default function App() {
             <ShieldCheck className="h-6 w-6" />
           </div>
           <div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <h1 className="text-xl font-extrabold tracking-tight text-white">SentinelMesh</h1>
               <span className="rounded-full border border-cyan-500/35 bg-cyan-500/15 px-2.5 py-0.5 font-mono text-[10px] font-bold text-cyan-300">
-                5-AGENT DAG v1.0
+                5-AGENT DAG v2.0
+              </span>
+              <span className="rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 font-mono text-[10px] font-semibold text-emerald-300">
+                {backendAvailable ? 'NODE SSE RUNTIME' : 'EDGE BROWSER RUNTIME'}
               </span>
             </div>
             <p className="text-xs text-slate-400">
-              Autonomous Production Audit, Circuit-Breaker Guardrail Remediation &amp; Anti-Hallucination SARIF Gate
+              Autonomous Multi-Agent GitHub/Web Audit, Circuit-Breaker Remediation &amp; Closed-Loop SARIF 2.1.0 Verification
             </p>
           </div>
         </div>
@@ -366,6 +413,7 @@ export default function App() {
           <div className="flex flex-wrap gap-2">
             {(
               [
+                ['github', 'Live GitHub Repo Audit', GitBranch],
                 ['scenario', 'Enterprise Incident Scenarios', Sparkles],
                 ['url', 'Live Public URL Probe', Globe],
                 ['code', 'Code / Config Pre-Deploy Gate', TerminalSquare],
@@ -400,6 +448,30 @@ export default function App() {
             </select>
           </div>
         </div>
+
+        {mode === 'github' && (
+          <div className="flex flex-col gap-2 sm:flex-row">
+            <input
+              type="text"
+              value={githubRepo}
+              onChange={(e) => setGithubRepo(e.target.value)}
+              placeholder="owner/repo or https://github.com/owner/repo (live public GitHub API + Dockerfile/package.json scan)"
+              className="flex-1 rounded-xl border border-slate-700 bg-slate-950 px-4 py-2.5 font-mono text-sm text-slate-100 focus:border-cyan-500 focus:outline-none"
+            />
+            <div className="flex flex-wrap gap-1.5">
+              {['ashurahen123/sentinel-mesh', 'expressjs/express', 'vitejs/vite'].map((r) => (
+                <button
+                  key={r}
+                  type="button"
+                  onClick={() => setGithubRepo(r)}
+                  className="rounded-lg border border-slate-800 bg-slate-950 px-2.5 py-1.5 font-mono text-[11px] text-slate-300 hover:border-cyan-500/40"
+                >
+                  {r}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
 
         {mode === 'scenario' && (
           <div className="grid gap-3 md:grid-cols-3">
@@ -472,7 +544,7 @@ export default function App() {
         <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
           <div className="text-xs text-slate-400">
             <Zap className="mr-1 inline h-3.5 w-3.5 text-emerald-400" />
-            Real SSE streaming DAG · SSRF-hardened network probe · Verified unified diffs &amp; SARIF 2.1.0 output
+            Live GitHub REST API scan · SSRF boundary guard · Closed-loop sandbox patch re-audit · SARIF 2.1.0
           </div>
           <button
             type="button"
@@ -499,21 +571,23 @@ export default function App() {
             <div className="text-[11px] font-semibold uppercase text-slate-400">Gate Verdict</div>
             <div
               className={`mt-1 font-mono text-2xl font-extrabold ${
-                result.verification.gateStatus === 'PASS'
+                (reauditResult?.afterGate ?? result.verification.gateStatus) === 'PASS'
                   ? 'text-emerald-400'
-                  : result.verification.gateStatus === 'WARN'
+                  : (reauditResult?.afterGate ?? result.verification.gateStatus) === 'WARN'
                   ? 'text-amber-400'
                   : 'text-rose-400'
               }`}
             >
-              {result.verification.gateStatus}
+              {reauditResult ? `${result.verification.gateStatus} → ${reauditResult.afterGate}` : result.verification.gateStatus}
             </div>
           </div>
           <div className="rounded-2xl border border-slate-800 bg-slate-900/65 p-4">
             <div className="text-[11px] font-semibold uppercase text-slate-400">Posture Uplift</div>
             <div className="mt-1 font-mono text-2xl font-extrabold text-cyan-300">
-              {result.verification.beforeScore} → {result.verification.afterScore}
-              <span className="ml-1.5 text-sm text-emerald-400">+{result.verification.scoreDelta}</span>
+              {result.verification.beforeScore} → {reauditResult ? reauditResult.afterScore : result.verification.afterScore}
+              <span className="ml-1.5 text-sm text-emerald-400">
+                +{(reauditResult ? reauditResult.afterScore : result.verification.afterScore) - result.verification.beforeScore}
+              </span>
             </div>
           </div>
           <div className="rounded-2xl border border-slate-800 bg-slate-900/65 p-4">
@@ -550,7 +624,13 @@ export default function App() {
       {/* Main Evidence & Patch Inspector */}
       <div className="grid gap-5 lg:grid-cols-12">
         <div className="lg:col-span-9">
-          <EvidencePanel result={result} liveTrace={liveTrace} />
+          <EvidencePanel
+            result={result}
+            liveTrace={liveTrace}
+            reauditResult={reauditResult}
+            isReauditing={isReauditing}
+            onRunSandboxReaudit={handleSandboxReaudit}
+          />
         </div>
 
         {/* Right Rail: Run History & Architecture Highlights */}
@@ -606,7 +686,7 @@ export default function App() {
             <ul className="space-y-1.5 leading-relaxed">
               <li className="flex gap-1.5">
                 <Activity className="mt-0.5 h-3.5 w-3.5 shrink-0 text-cyan-400" />
-                <span>Per-agent AbortController timeouts &amp; exponential backoff retries.</span>
+                <span>Per-agent AbortController timeouts, parallel fan-out &amp; clickable JSON handoffs.</span>
               </li>
               <li className="flex gap-1.5">
                 <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-400" />
@@ -614,7 +694,7 @@ export default function App() {
               </li>
               <li className="flex gap-1.5">
                 <Flame className="mt-0.5 h-3.5 w-3.5 shrink-0 text-orange-400" />
-                <span>Circuit breaker falls back to verified policy synthesizer on LLM 429/timeout.</span>
+                <span>Circuit breaker + closed-loop sandbox patch re-verification gate.</span>
               </li>
             </ul>
           </div>

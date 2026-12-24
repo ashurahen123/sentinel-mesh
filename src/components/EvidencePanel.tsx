@@ -8,14 +8,19 @@ import {
   Download,
   FileJson,
   Globe,
+  RefreshCw,
   ShieldAlert,
+  ShieldCheck,
   Terminal,
 } from 'lucide-react';
-import type { AuditRunResult, Severity, TraceEvent } from '../../shared/types.js';
+import type { AuditRunResult, SandboxReauditResult, Severity, TraceEvent } from '../../shared/types.js';
 
 interface EvidencePanelProps {
   result: AuditRunResult | null;
   liveTrace: TraceEvent[];
+  reauditResult: SandboxReauditResult | null;
+  isReauditing: boolean;
+  onRunSandboxReaudit: () => void;
 }
 
 type TabKey = 'findings' | 'patches' | 'verification' | 'recon' | 'trace';
@@ -35,7 +40,13 @@ function severityStyle(sev: Severity): string {
   }
 }
 
-export const EvidencePanel: React.FC<EvidencePanelProps> = ({ result, liveTrace }) => {
+export const EvidencePanel: React.FC<EvidencePanelProps> = ({
+  result,
+  liveTrace,
+  reauditResult,
+  isReauditing,
+  onRunSandboxReaudit,
+}) => {
   const [activeTab, setActiveTab] = useState<TabKey>('findings');
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
@@ -59,7 +70,7 @@ export const EvidencePanel: React.FC<EvidencePanelProps> = ({ result, liveTrace 
     { key: 'findings', label: 'Verified Findings', count: result?.findings.length },
     { key: 'patches', label: 'Auto-Remediation Diffs', count: result?.patches.length },
     { key: 'verification', label: 'Verifier Gate & SARIF' },
-    { key: 'recon', label: 'Live HTTP/DOM Telemetry' },
+    { key: 'recon', label: 'Live Telemetry / Repo' },
     { key: 'trace', label: 'SSE Execution Trace', count: liveTrace.length },
   ];
 
@@ -92,6 +103,18 @@ export const EvidencePanel: React.FC<EvidencePanelProps> = ({ result, liveTrace 
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
+              disabled={isReauditing || result.patches.length === 0}
+              onClick={() => {
+                setActiveTab('patches');
+                onRunSandboxReaudit();
+              }}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/50 bg-emerald-500/15 px-3 py-1.5 text-xs font-semibold text-emerald-200 transition hover:bg-emerald-500/25 disabled:opacity-50"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${isReauditing ? 'animate-spin' : ''}`} />
+              {isReauditing ? 'Re-Auditing Sandbox...' : 'Apply Patches & Re-Verify'}
+            </button>
+            <button
+              type="button"
               onClick={() =>
                 downloadFile(
                   `sentinel-audit-${result.runId}.md`,
@@ -121,16 +144,42 @@ export const EvidencePanel: React.FC<EvidencePanelProps> = ({ result, liveTrace 
       </div>
 
       <div className="p-4">
+        {/* Closed-Loop Sandbox Re-Audit Proof Banner (shown across Findings/Patches/Verification once run) */}
+        {reauditResult && (
+          <div className="mb-4 rounded-xl border border-emerald-500/45 bg-emerald-500/10 p-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-start gap-2.5">
+                <ShieldCheck className="mt-0.5 h-5 w-5 shrink-0 text-emerald-400" />
+                <div>
+                  <div className="text-xs font-bold uppercase tracking-wider text-emerald-300">
+                    Closed-Loop Sandbox Patch Verification Passed
+                  </div>
+                  <p className="mt-1 text-xs text-slate-200">{reauditResult.proofSummary}</p>
+                </div>
+              </div>
+              <div className="flex items-center gap-2 font-mono text-xs">
+                <span className="rounded-lg border border-rose-500/30 bg-rose-500/15 px-2.5 py-1 text-rose-200">
+                  BEFORE: {reauditResult.beforeGate} ({reauditResult.beforeScore})
+                </span>
+                <span className="text-slate-400">→</span>
+                <span className="rounded-lg border border-emerald-500/50 bg-emerald-500/20 px-2.5 py-1 font-bold text-emerald-200">
+                  AFTER: {reauditResult.afterGate} ({reauditResult.afterScore}/100)
+                </span>
+              </div>
+            </div>
+          </div>
+        )}
+
         {/* Findings Tab */}
         <div className={activeTab === 'findings' ? 'space-y-3' : 'hidden'}>
           {!result ? (
             <p className="py-10 text-center text-sm text-slate-400">
-              Launch a live URL probe, code audit, or enterprise scenario above to stream real multi-agent findings.
+              Audit any public GitHub repository, live URL, code snippet, or enterprise scenario above to stream real multi-agent findings.
             </p>
           ) : result.findings.length === 0 ? (
             <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-6 text-center text-emerald-200">
               <CheckCircle2 className="mx-auto mb-2 h-8 w-8" />
-              <p className="font-semibold">Zero vulnerabilities detected across all active security &amp; performance rules.</p>
+              <p className="font-semibold">Zero vulnerabilities detected across all active security &amp; supply-chain rules.</p>
             </div>
           ) : (
             result.findings.map((f) => (
@@ -276,11 +325,11 @@ export const EvidencePanel: React.FC<EvidencePanelProps> = ({ result, liveTrace 
           )}
         </div>
 
-        {/* Live HTTP / DOM Recon Tab */}
+        {/* Live HTTP / GitHub Repo Recon Tab */}
         <div className={activeTab === 'recon' ? 'space-y-4' : 'hidden'}>
           {!result ? (
             <p className="py-10 text-center text-sm text-slate-400">
-              Live HTTP response headers, TTFB latency, TLS status, and DOM telemetry appear here.
+              Live GitHub API repo artifacts, HTTP response headers, TTFB latency, and DOM telemetry appear here.
             </p>
           ) : (
             <>
@@ -300,16 +349,23 @@ export const EvidencePanel: React.FC<EvidencePanelProps> = ({ result, liveTrace 
                   </div>
                 </div>
                 <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-3.5">
-                  <div className="text-[11px] text-slate-400">DOM Scripts / Inline</div>
+                  <div className="text-[11px] text-slate-400">
+                    {result.recon.githubRepo ? 'Live Files Inspected' : 'DOM Scripts / Inline'}
+                  </div>
                   <div className="mt-1 font-mono text-sm font-bold text-slate-100">
-                    {result.recon.domMetrics.scriptCount} total / {result.recon.domMetrics.inlineScriptCount} inline
+                    {result.recon.githubRepo
+                      ? `${result.recon.githubRepo.inspectedFiles.length} config/supply-chain`
+                      : `${result.recon.domMetrics.scriptCount} total / ${result.recon.domMetrics.inlineScriptCount} inline`}
                   </div>
                 </div>
                 <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-3.5">
-                  <div className="text-[11px] text-slate-400">A11y / Viewport</div>
+                  <div className="text-[11px] text-slate-400">
+                    {result.recon.githubRepo ? 'Repo Stars / License' : 'A11y / Viewport'}
+                  </div>
                   <div className="mt-1 font-mono text-sm font-bold text-slate-100">
-                    {result.recon.domMetrics.imgMissingAlt} missing alt ·{' '}
-                    {result.recon.domMetrics.hasViewportMeta ? 'Viewport OK' : 'No Viewport'}
+                    {result.recon.githubRepo
+                      ? `★ ${result.recon.githubRepo.stars} · ${result.recon.githubRepo.licenseSpdx || 'No License'}`
+                      : `${result.recon.domMetrics.imgMissingAlt} missing alt · ${result.recon.domMetrics.hasViewportMeta ? 'Viewport OK' : 'No Viewport'}`}
                   </div>
                 </div>
               </div>
@@ -318,15 +374,15 @@ export const EvidencePanel: React.FC<EvidencePanelProps> = ({ result, liveTrace 
                 <table className="w-full min-w-[520px] text-left text-xs">
                   <thead className="border-b border-slate-800 bg-slate-900/70 text-slate-400">
                     <tr>
-                      <th className="px-4 py-2.5 font-semibold">HTTP Response Header</th>
-                      <th className="px-4 py-2.5 font-semibold">Observed Value</th>
+                      <th className="px-4 py-2.5 font-semibold">Observed Telemetry / Header Key</th>
+                      <th className="px-4 py-2.5 font-semibold">Observed Live Value</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-800/70 font-mono">
                     {Object.keys(result.recon.headers).length === 0 ? (
                       <tr>
                         <td colSpan={2} className="px-4 py-4 text-slate-400">
-                          Static artifact mode — no HTTP headers probed.
+                          Static artifact mode — no network headers probed.
                         </td>
                       </tr>
                     ) : (

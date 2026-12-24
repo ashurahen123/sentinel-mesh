@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import net from 'node:net';
 import type { AuditRequest, DagEdge, PlannerOutput } from '../../shared/types.js';
 import { getScenarioById } from '../scenarios.js';
+import { parseGitHubRepoSlug } from './githubRecon.js';
 
 const BLOCKED_HOSTNAMES = new Set([
   'localhost',
@@ -76,7 +77,14 @@ export async function runPlannerAgent(req: AuditRequest): Promise<PlannerOutput>
   let classification = '';
   let ssrfCheckPassed = true;
 
-  if (req.mode === 'url') {
+  if (req.mode === 'github') {
+    if (!req.githubRepo?.trim()) {
+      throw new Error('GitHub repository (e.g. "owner/repo") is required in Live GitHub Repo mode');
+    }
+    const parsed = parseGitHubRepoSlug(req.githubRepo);
+    targetLabel = `https://github.com/${parsed.fullName}`;
+    classification = `Live GitHub Repository Supply-Chain & Security Audit (${parsed.fullName})`;
+  } else if (req.mode === 'url') {
     if (!req.targetUrl?.trim()) {
       throw new Error('Target URL is required in Live Public URL mode');
     }

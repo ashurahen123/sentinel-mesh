@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { AuditRequest, AuditRunResult } from '../shared/types.js';
+import { runSandboxPatchReaudit } from './agents/sandboxReaudit.js';
 import { runAuditPipeline } from './orchestrator/runPipeline.js';
 import { ENTERPRISE_SCENARIOS } from './scenarios.js';
 
@@ -67,6 +68,17 @@ app.get('/api/runs/:runId', (req, res) => {
     return res.status(404).json({ error: 'Run not found' });
   }
   return res.json(found);
+});
+
+app.post('/api/audit/reaudit', async (req, res) => {
+  try {
+    const body = req.body as AuditRunResult;
+    const reaudit = await runSandboxPatchReaudit(body);
+    return res.json(reaudit);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return res.status(400).json({ error: msg });
+  }
 });
 
 app.post('/api/audit/run', async (req, res) => {
