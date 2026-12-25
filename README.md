@@ -12,6 +12,8 @@ short_description: Autonomous 5-agent DAG audit & guardrailed remediation
 
 # SentinelMesh — Autonomous Multi-Agent Production Audit & Guardrailed Remediation Orchestrator
 
+![SentinelMesh v2.0 Key Visual](./public/hero-cover.png)
+
 > **Live Public Demo**: https://ashurahen123.github.io/sentinel-mesh/  
 > **Built for the Zyrelyx Global AI Hackathon 2026** — An autonomous 5-agent DAG orchestration runtime that probes live web surfaces and pre-deploy artifacts, synthesizes verified unified remediation diffs with circuit-breaker failover, and enforces an independent anti-hallucination SARIF 2.1.0 security gate.
 
